@@ -37,15 +37,18 @@ import {
   deleteMoonshineV2MediumModel,
   deleteMoonshineV2SmallModel,
   deleteOfflineModel,
+  deleteTinyAsrModel,
   downloadMoonshineV2MediumModel,
   downloadMoonshineV2SmallModel,
   downloadOfflineModel,
+  downloadTinyAsrModel,
   fetchModels,
   fetchSttModels,
   getApiKey,
   getMoonshineV2MediumModelStatus,
   getMoonshineV2SmallModelStatus,
   getOfflineModelStatus,
+  getTinyAsrModelStatus,
   keyTarget,
   saveApiKey,
   subscribeOfflineDownloadProgress,
@@ -254,11 +257,26 @@ interface EngineCfg {
 
 const OFFLINE_ENGINES: EngineCfg[] = [
   {
+    engine: 'tinyasr',
+    cardId: 'tinyasr-model-card',
+    title: 'Everyday',
+    desc: 'Ultra-fast without compromising accuracy. Built for everyday English dictation (~35 MB)',
+    badge: 'Recommended',
+    speed: 5,
+    accuracy: 4.5,
+    downloadBtnId: 'tinyasr-download-btn',
+    deleteBtnId: 'tinyasr-delete-btn',
+    delSize: '~35 MB',
+    delName: 'Everyday',
+    statusCmd: getTinyAsrModelStatus,
+    downloadCmd: downloadTinyAsrModel,
+    deleteCmd: deleteTinyAsrModel,
+  },
+  {
     engine: 'moonshine_v2_small',
     cardId: 'v2small-model-card',
     title: 'Fast (English)',
     desc: 'Quick, reliable English dictation for everyday use (~142 MB)',
-    badge: 'Recommended',
     speed: 4,
     accuracy: 4,
     downloadBtnId: 'v2small-download-btn',
@@ -1040,9 +1058,22 @@ export function ProvidersPage() {
                           <span className="offline-metric" role="img" aria-label={`Accuracy ${cfg.accuracy} out of 5`}>
                             <span className="offline-metric-label">Accuracy</span>
                             <span className="offline-metric-segs">
-                              {[1, 2, 3, 4, 5].map((i) => (
-                                <i key={i} className={i <= cfg.accuracy ? 'on' : undefined} />
-                              ))}
+                              {[1, 2, 3, 4, 5].map((i) => {
+                                const fill = Math.max(0, Math.min(1, cfg.accuracy - (i - 1)));
+                                return (
+                                  <i
+                                    key={i}
+                                    className={fill >= 1 ? 'on' : undefined}
+                                    style={
+                                      fill > 0 && fill < 1
+                                        ? {
+                                            background: `linear-gradient(90deg, var(--color-success) ${fill * 100}%, var(--color-border-structural) ${fill * 100}%)`,
+                                          }
+                                        : undefined
+                                    }
+                                  />
+                                );
+                              })}
                             </span>
                           </span>
                         </span>

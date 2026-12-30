@@ -1,20 +1,18 @@
-## Shared Fluence Components, UI/UX Consistency, and Accessibility Overhaul
+## New Offline Model: Everyday
 
-### Highlights
+### What's New
 
-- **Shared Component Library**: Introduced a standardized suite of accessible UI components (`PageHeader`, `SettingRow`, `ConnectionStatus`, `RouteErrorBanner`, `RouteErrorState`, `ChoiceRow`, `PromptEditorDialog`, `ApiKeyInput`, and `HotkeyRecorderField`) across all settings screens and the onboarding wizard.
-- **Floating Bubble Studio Parity**: Full Agent Mode preview support in Settings > Floating Bubble. Users can toggle between Transcription mode (purple) and Agent mode (teal) to inspect live canvas waveforms and shadow DOM badges in real time.
-- **Accessibility & WCAG Compliance**: Fixed nested interactive controls in History rows, added dedicated keyboard-accessible expand and collapse buttons with smooth chevron rotations, improved mode badge contrast, and added proper list semantics.
-- **Honest Autosave Experience**: Replaced manual save buttons on General and Floating Bubble settings with clear auto-save indicators, while preserving the Ctrl+S shortcut for instant cache flushing.
-- **Clustered Navigation**: Reorganized the sidebar into 4 intuitive clusters (Home, Capture, Intelligence, App) matching the core transcription workflow, paired with flex scroll containment that prevents navigation overlap on smaller viewports.
-- **Design System Tokenization & Hygiene**: Replaced raw color literals with design tokens across settings and dialogs, cleaned up legacy onboarding CSS rules, and hardened API key mask toggling.
+- **New "Everyday" Offline Model (Recommended)**: Meet our fastest and most accurate all-around offline voice typing model yet. It downloads in just **~35 MB** (much smaller than our other offline models) and works completely without internet.
+- **Instant Results While You Speak**: The Everyday model now listens and transcribes live in the background as you dictate, so your text appears almost immediately when you finish speaking — even for longer recordings.
+- **Natural Punctuation**: Pauses and sentence breaks are punctuated cleanly and automatically for easier, ready-to-paste dictation.
+- **Top of the List**: Find **Everyday** right at the top of **Providers → Offline** with its **Recommended** badge and clear speed and accuracy ratings.
 
 ### What Stays the Same
 
-Your dictation shortcuts, language models, history, snippets, custom agents, custom prompt styles, theme choices, and sync data remain fully intact.
+All your existing offline models, online providers, shortcuts, history, snippets, custom agents, custom prompt styles, theme choices, and sync data remain completely unchanged.
 
 ### Known Limitations
 
 - The installer is not code-signed, so Windows SmartScreen may warn the first time you run it. Choose "More info" > "Run anyway". This is unchanged from previous releases.
-- Agent mode carries out its actions without asking first, so a misheard command can act on the active window.
+- Everyday currently runs in English mode. For other languages, you can continue using **Fast (Multilingual)** or an online provider.
 - Text pastes wherever your cursor is focused when transcription finishes. Switching apps while dictating pastes into whichever window is active.

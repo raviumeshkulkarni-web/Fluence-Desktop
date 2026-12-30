@@ -958,6 +958,216 @@ pub fn delete_moonshine_v2_medium_model(window: tauri::Window) -> Result<u64, St
     delete_moonshine_v2_medium_files().map_err(|e| e.to_string())
 }
 
+// ── TinyASR (Everyday) ───────────────────────────────────────────
+pub(crate) const TINYASR_SERVER_EXE: &str = "tinyasr-server.exe";
+
+#[derive(Deserialize)]
+pub(crate) struct TinyAsrFile {
+    pub url: String,
+    pub archive_name: String,
+    pub extracted_name: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub max_decompressed_bytes: u64,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TinyAsrManifest {
+    #[allow(dead_code)]
+    pub model_name: String,
+    pub total_bytes: u64,
+    pub files: Vec<TinyAsrFile>,
+}
+
+pub(crate) static TINYASR_MANIFEST: Lazy<TinyAsrManifest> = Lazy::new(|| {
+    serde_json::from_str(include_str!("../tinyasr-manifest.json"))
+        .expect("Failed to parse tinyasr-manifest.json")
+});
+
+pub fn get_tinyasr_dir() -> PathBuf {
+    let mut path = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    path.push("Fluence");
+    path.push("bin");
+    path.push("tinyasr_en_ru_uk");
+    path
+}
+
+pub fn check_tinyasr_files_exist() -> bool {
+    let dir = get_tinyasr_dir();
+    TINYASR_MANIFEST.files.iter().all(|f| {
+        let p = dir.join(&f.extracted_name);
+        p.exists() && p.metadata().map(|m| m.len()).unwrap_or(0) > 1_000_000
+    })
+}
+
+pub fn delete_tinyasr_files() -> Result<u64> {
+    delete_moonshine_v2_files(&get_tinyasr_dir())
+}
+
+fn decompress_gzip_capped(gz_path: &Path, out_path: &Path, max_bytes: u64) -> Result<()> {
+    use std::io::Read;
+    let gz_file = fs::File::open(gz_path)?;
+    let decoder = flate2::read::GzDecoder::new(gz_file);
+    let mut limited = decoder.take(max_bytes + 1);
+    let mut out = fs::File::create(out_path)?;
+    let written = std::io::copy(&mut limited, &mut out)?;
+    if written > max_bytes {
+        let _ = fs::remove_file(out_path);
+        return Err(anyhow!(
+            "Decompressed file '{}' exceeded safety cap ({} bytes)",
+            out_path.display(),
+            max_bytes
+        ));
+    }
+    Ok(())
+}
+
+async fn perform_tinyasr_download(app: Option<&AppHandle>) -> Result<()> {
+    let manifest = &*TINYASR_MANIFEST;
+    let dest_dir = get_tinyasr_dir();
+    fs::create_dir_all(&dest_dir)?;
+    let client = &crate::http_client::CLIENT;
+    let mut bytes_downloaded: u64 = 0;
+
+    for file in &manifest.files {
+        let gz_path = dest_dir.join(&file.archive_name);
+        let out_tmp = dest_dir.join(format!("{}.tmp", file.extracted_name));
+        let out_final = dest_dir.join(&file.extracted_name);
+
+        let _ = fs::remove_file(&gz_path);
+        let _ = fs::remove_file(&out_tmp);
+
+        download_file_to_path(
+            client,
+            &file.url,
+            &gz_path,
+            &format!("Everyday {}", file.extracted_name),
+            &mut bytes_downloaded,
+            manifest.total_bytes,
+            app,
+        )
+        .await?;
+
+        let gz_len = gz_path.metadata()?.len();
+        if gz_len != file.bytes {
+            let _ = fs::remove_file(&gz_path);
+            return Err(anyhow!(
+                "File '{}' has unexpected size ({} bytes, expected {})",
+                file.archive_name,
+                gz_len,
+                file.bytes
+            ));
+        }
+
+        if let Err(e) = verify_sha256(&gz_path, &file.sha256) {
+            let _ = fs::remove_file(&gz_path);
+            return Err(e);
+        }
+
+        let res = decompress_gzip_capped(&gz_path, &out_tmp, file.max_decompressed_bytes);
+        let _ = fs::remove_file(&gz_path);
+        res?;
+
+        if out_final.exists() {
+            let _ = fs::remove_file(&out_final);
+        }
+        fs::rename(&out_tmp, &out_final)?;
+    }
+
+    log::info!("Everyday (TinyASR) model downloaded and verified successfully");
+    Ok(())
+}
+
+pub async fn start_tinyasr_download_task(app: AppHandle) -> Result<()> {
+    if IS_DOWNLOADING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(anyhow!("Download is already in progress"));
+    }
+    DOWNLOAD_CANCELLED.store(false, Ordering::SeqCst);
+    let guard = DownloadGuard;
+
+    let app_clone = app.clone();
+    tokio::spawn(async move {
+        let guard = guard;
+        let dest_dir = get_tinyasr_dir();
+        match perform_tinyasr_download(Some(&app_clone)).await {
+            Ok(_) => {
+                drop(guard);
+                emit_progress(
+                    Some(&app_clone),
+                    DownloadProgressPayload {
+                        status: "completed".to_string(),
+                        progress: 100.0,
+                        bytes_downloaded: 0,
+                        total_bytes: 0,
+                        current_file: "".to_string(),
+                        error_message: None,
+                    },
+                );
+            }
+            Err(e) => {
+                for f in &TINYASR_MANIFEST.files {
+                    let _ = fs::remove_file(dest_dir.join(&f.extracted_name));
+                }
+                let _ = clean_temp_files(&dest_dir);
+                drop(guard);
+                let err_msg = e.to_string();
+                log::error!("Everyday (TinyASR) download failed: {}", err_msg);
+                let status = if DOWNLOAD_CANCELLED.load(Ordering::SeqCst) {
+                    "cancelled".to_string()
+                } else {
+                    "error".to_string()
+                };
+                emit_progress(
+                    Some(&app_clone),
+                    DownloadProgressPayload {
+                        status,
+                        progress: 0.0,
+                        bytes_downloaded: 0,
+                        total_bytes: 0,
+                        current_file: "".to_string(),
+                        error_message: Some(err_msg),
+                    },
+                );
+            }
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn download_tinyasr_model(
+    window: tauri::Window,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    crate::acl::require_caller(
+        &window,
+        &[crate::acl::MAIN_WINDOW, crate::acl::WIZARD_WINDOW],
+    )?;
+    start_tinyasr_download_task(app)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_tinyasr_model_status(window: tauri::Window) -> bool {
+    crate::acl::require_caller(
+        &window,
+        &[crate::acl::MAIN_WINDOW, crate::acl::WIZARD_WINDOW],
+    )
+    .is_ok()
+        && check_tinyasr_files_exist()
+}
+
+#[tauri::command]
+pub fn delete_tinyasr_model(window: tauri::Window) -> Result<u64, String> {
+    crate::acl::require_caller(&window, &[crate::acl::MAIN_WINDOW])?;
+    delete_tinyasr_files().map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

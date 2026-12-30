@@ -296,6 +296,10 @@ pub fn run() {
             offline_downloader::download_moonshine_v2_medium_model,
             offline_downloader::get_moonshine_v2_medium_model_status,
             offline_downloader::delete_moonshine_v2_medium_model,
+            // TinyASR offline ASR (Everyday)
+            offline_downloader::download_tinyasr_model,
+            offline_downloader::get_tinyasr_model_status,
+            offline_downloader::delete_tinyasr_model,
             // Suggestions (auto-learn)
             suggestion::get_suggestions,
             suggestion::accept_suggestion_command,

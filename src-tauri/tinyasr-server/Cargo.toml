@@ -1,0 +1,20 @@
+[package]
+name = "tinyasr-server"
+version = "0.1.0"
+edition = "2021"
+
+# Isolated sidecar binary for Telegram TinyASR (en-ru-uk).
+# Links the vendored pure-Rust tinyasr crate (zero third-party deps, Apache-2.0)
+# and serves the same localhost WebSocket + stdin auth-token protocol as
+# moonshine-v2-server. No onnxruntime.dll required.
+
+[[bin]]
+name = "tinyasr-server"
+path = "src/main.rs"
+
+[dependencies]
+tinyasr = { path = "vendor/tinyasr", features = ["c-api"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "io-std"] }
+tokio-tungstenite = "0.23"
+futures-util = "0.3"
+serde_json = "1"

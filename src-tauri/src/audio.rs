@@ -20,6 +20,74 @@ static NATIVE_SAMPLE_RATE: AtomicU32 = AtomicU32::new(44100);
 static NATIVE_CHANNELS: AtomicU16 = AtomicU16::new(2);
 
 static AUDIO_BUFFER: Lazy<Mutex<Vec<f32>>> = Lazy::new(|| Mutex::new(Vec::new()));
+// Read-only tap into the active capture buffer for optional TinyASR live streaming.
+// Zero cost inside the real-time WASAPI callback (only the existing buffer is written).
+type ActiveCaptureTap = (Arc<Mutex<Vec<f32>>>, u32, usize);
+static ACTIVE_CAPTURE_TAP: Lazy<Mutex<Option<ActiveCaptureTap>>> = Lazy::new(|| Mutex::new(None));
+
+fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    a.max(1)
+}
+
+/// Copy newly captured interleaved samples starting at `frame_cursor` and downmix/resample
+/// them to 16 kHz mono without modifying the main capture buffer. During live polling
+/// (`flush == false`), rounds down to whole resample ratios (e.g. 3 frames at 48 kHz)
+/// to avoid chunk-boundary sample loss or drift.
+pub fn snapshot_live_16khz_since(frame_cursor: usize, flush: bool) -> Option<(Vec<f32>, usize)> {
+    const TARGET_SAMPLE_RATE: u32 = 16_000;
+    let (buf_arc, sample_rate, channels) = {
+        let guard = ACTIVE_CAPTURE_TAP.lock().ok()?;
+        guard.as_ref()?.clone()
+    };
+    let raw_slice: Vec<f32>;
+    let next_frame_cursor: usize;
+    {
+        let buf = buf_arc.lock().ok()?;
+        let ch = channels.max(1);
+        let mut available_frames = buf.len() / ch;
+        if !flush && sample_rate > TARGET_SAMPLE_RATE {
+            let step = (sample_rate / gcd_u32(sample_rate, TARGET_SAMPLE_RATE)) as usize;
+            if step > 1 {
+                available_frames -= (available_frames - frame_cursor.min(available_frames)) % step;
+            }
+        }
+        if available_frames <= frame_cursor {
+            return Some((Vec::new(), frame_cursor));
+        }
+        let start_idx = frame_cursor * ch;
+        let end_idx = available_frames * ch;
+        raw_slice = buf[start_idx..end_idx].to_vec();
+        next_frame_cursor = available_frames;
+    }
+    let mono = if channels > 1 {
+        raw_slice
+            .chunks_exact(channels)
+            .map(|c| c.iter().sum::<f32>() / channels as f32)
+            .collect()
+    } else {
+        raw_slice
+    };
+    let resampled = if sample_rate != TARGET_SAMPLE_RATE {
+        resample_fast_voice(&mono, sample_rate, TARGET_SAMPLE_RATE)
+    } else {
+        mono
+    };
+    Some((resampled, next_frame_cursor))
+}
+
+struct TapGuard;
+impl Drop for TapGuard {
+    fn drop(&mut self) {
+        if let Ok(mut tap) = ACTIVE_CAPTURE_TAP.lock() {
+            *tap = None;
+        }
+    }
+}
 
 // Diagnostics timing statics
 static TIMING_STOP_REQUESTED: Lazy<Mutex<Option<std::time::Instant>>> =
@@ -160,6 +228,11 @@ pub async fn start_recording(app: AppHandle, device_id: Option<String>) -> Resul
 
             let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
             let buffer_clone = buffer.clone();
+            if let Ok(mut tap) = ACTIVE_CAPTURE_TAP.lock() {
+                *tap = Some((buffer.clone(), config.sample_rate.0, config.channels as usize));
+            }
+            let _tap_guard = TapGuard;
+            crate::offline_transcribe::maybe_start_tinyasr_stream();
             let app_clone = app.clone();
             let sample_format = default_config.sample_format();
             let err_fn = |err| log::error!("Audio stream error: {}", err);
@@ -326,6 +399,9 @@ pub async fn start_recording(app: AppHandle, device_id: Option<String>) -> Resul
                         // Copy samples to global buffer under lock
                         if let (Ok(local), Ok(mut global)) = (buffer.lock(), AUDIO_BUFFER.lock()) {
                             *global = local.clone();
+                        }
+                        if let Ok(mut tap) = ACTIVE_CAPTURE_TAP.lock() {
+                            *tap = None;
                         }
 
                         // Explicitly drop stream to quiesce WASAPI before signaling completion

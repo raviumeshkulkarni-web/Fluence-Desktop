@@ -25,10 +25,10 @@
 // | sync_run_now                         | main                 | main only                |
 // | get_account_stats/activity           | main                 | main only                |
 // | get_account_activity                  | main                 | main only (Package B)    |
-// | download_*_model (3)                 | main,wizard          | main+wizard              |
+// | download_*_model (4)                 | main,wizard          | main+wizard              |
 // | cancel_offline_download (1)          | main,wizard          | main+wizard              |
-// | delete_*_model (3)                   | main                 | main only                |
-// | get_*_model_status (3)               | main,wizard          | main+wizard              |
+// | delete_*_model (4)                   | main                 | main only                |
+// | get_*_model_status (4)               | main,wizard          | main+wizard              |
 // | list_audio_devices                   | main                 | open (device picker)     |
 // | cleanup_debug_recordings             | main                 | main only                |
 // | transcribe_audio                     | main,wizard          | main+wizard (raw-key)    |

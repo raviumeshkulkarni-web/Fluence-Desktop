@@ -1,6 +1,6 @@
 [package]
 name = "fluence-windows"
-version = "1.38.0"
+version = "1.39.0"
 description = "Fluence - AI Voice Typing for Windows"
 authors = ["Fluence Team"]
 license = "AGPL-3.0-only"
@@ -19,7 +19,7 @@ crate-type = ["rlib"]
 # invocation. `default-members` intentionally left unset so a broken
 # sidecar fails the build loudly instead of silently dropping out.
 [workspace]
-members = [".", "moonshine-v2-server"]
+members = [".", "moonshine-v2-server", "tinyasr-server"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -70,6 +70,7 @@ similar = { version = "3", features = ["text"] }
 strsim = "0.11"
 sha2 = "0.10"
 hex = "0.4"
+flate2 = "1"
 unicode-normalization = "0.1"
 
 
@@ -148,4 +149,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.h2]
+opt-level = 3
+
+[profile.dev.package.tinyasr]
+opt-level = 3
+
+[profile.release.package.tinyasr]
 opt-level = 3

@@ -123,23 +123,68 @@ async fn stop_and_transcribe() -> Result<TranscriptionFlowResult, String> {
 
     let pending = if settings.stt_provider.preset == "Local Offline" {
         let samples = crate::audio::stop_recording_f32_samples().await?;
-        if samples.is_empty() {
-            None
-        } else {
-            if samples.len() > crate::transcribe::MAX_OFFLINE_SAMPLES {
-                return Err(format!(
-                    "Recording too long ({} samples, {:.1} minutes). Maximum is 10 minutes for offline mode. Please split recordings.",
-                    samples.len(),
-                    samples.len() as f64 / 16_000.0 / 60.0
-                ));
-            }
-            let engine: crate::offline_transcribe::OfflineEngine = settings
-                .offline_engine
-                .parse()
-                .unwrap_or(crate::offline_transcribe::OfflineEngine::SenseVoice);
-            Some(PendingAudio::Offline { samples, engine })
+        let silence_rejected = crate::silence_gate::take_gate_rejected();
+        if samples.is_empty() || silence_rejected {
+            crate::offline_transcribe::cancel_tinyasr_stream();
+            return Ok(TranscriptionFlowResult {
+                text: String::new(),
+                raw_text: String::new(),
+                duration_ms: start_time.elapsed().as_millis() as u64,
+                provider: settings.stt_provider.preset,
+                polish_fallback: false,
+                realtime_fallback: false,
+                silence_rejected,
+                polish_reason: None,
+            });
         }
+        if samples.len() > crate::transcribe::MAX_OFFLINE_SAMPLES {
+            crate::offline_transcribe::cancel_tinyasr_stream();
+            return Err(format!(
+                "Recording too long ({} samples, {:.1} minutes). Maximum is 10 minutes for offline mode. Please split recordings.",
+                samples.len(),
+                samples.len() as f64 / 16_000.0 / 60.0
+            ));
+        }
+        let engine: crate::offline_transcribe::OfflineEngine = settings
+            .offline_engine
+            .parse()
+            .unwrap_or(crate::offline_transcribe::OfflineEngine::SenseVoice);
+        // Drain trailing 16 kHz tail into the live TinyASR stream after the
+        // stop drain completes so no final syllable is ever clipped. Falls
+        // back silently to batch on any stream error or unavailable state.
+        let streamed_text = if engine == crate::offline_transcribe::OfflineEngine::TinyAsr {
+            match crate::offline_transcribe::finish_tinyasr_stream(Some(&samples)).await {
+                Ok(Some(text)) => Some(text),
+                Ok(None) => None,
+                Err(e) => {
+                    log::warn!("TinyASR stream failed (falling back to batch): {}", e);
+                    None
+                }
+            }
+        } else {
+            crate::offline_transcribe::cancel_tinyasr_stream();
+            None
+        };
+        if let Some(text) = streamed_text {
+            let (corrected, raw) = offline_transcript_pair(text, settings.spoken_formatting_enabled);
+            log::info!(
+                "stop_and_transcribe workflow (tinyasr stream): total = {:?}",
+                start_time.elapsed()
+            );
+            return Ok(TranscriptionFlowResult {
+                text: corrected,
+                raw_text: raw,
+                duration_ms: start_time.elapsed().as_millis() as u64,
+                provider: settings.stt_provider.preset,
+                polish_fallback: false,
+                realtime_fallback: false,
+                silence_rejected: false,
+                polish_reason: None,
+            });
+        }
+        Some(PendingAudio::Offline { samples, engine })
     } else {
+        crate::offline_transcribe::cancel_tinyasr_stream();
         let mp3_bytes = crate::audio::stop_recording_mp3_bytes().await?;
 
         if mp3_bytes.is_empty() {

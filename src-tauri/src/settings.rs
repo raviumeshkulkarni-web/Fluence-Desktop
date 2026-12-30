@@ -129,7 +129,7 @@ pub struct AppSettings {
     #[serde(default = "default_duck_level")]
     pub duck_level: f32,
     #[serde(default = "default_offline_engine")]
-    pub offline_engine: String, // "sensevoice" | "moonshine_v2_small" | "moonshine_v2_medium"
+    pub offline_engine: String, // "tinyasr" | "sensevoice" | "moonshine_v2_small" | "moonshine_v2_medium"
     // (legacy "moonshine_base" is auto-migrated on load, see below)
     /// Legacy online-streaming toggle. Online streaming support has been
     /// removed: this flag is parsed but no longer read by any code path,
@@ -659,7 +659,7 @@ mod tests {
         // Second load is a no-op.
         assert!(!migrate_retired_offline_engine(&mut legacy));
 
-        for current in ["sensevoice", "moonshine_v2_small", "moonshine_v2_medium"] {
+        for current in ["tinyasr", "sensevoice", "moonshine_v2_small", "moonshine_v2_medium"] {
             let mut settings: AppSettings =
                 serde_json::from_str(&format!(r#"{{"offline_engine": "{current}"}}"#)).unwrap();
             assert!(!migrate_retired_offline_engine(&mut settings));

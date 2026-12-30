@@ -32,10 +32,26 @@ fn main() {
             }
         }
     }
+
+    if let Some(exe) = find_staged_sidecar_named("tinyasr-server") {
+        match sha256_file(&exe) {
+            Ok(digest) => {
+                println!("cargo:rustc-env=TINYASR_SERVER_SHA256={digest}");
+                println!("cargo:rerun-if-changed={}", exe.display());
+            }
+            Err(e) => {
+                println!("cargo:warning=tinyasr-server hash skipped ({e})");
+            }
+        }
+    }
 }
 
 /// Ordered candidates for a staged sidecar exe at app-compile time.
 fn find_staged_sidecar() -> Option<PathBuf> {
+    find_staged_sidecar_named("moonshine-v2-server")
+}
+
+fn find_staged_sidecar_named(base_name: &str) -> Option<PathBuf> {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").ok()?);
     let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
 
@@ -44,25 +60,19 @@ fn find_staged_sidecar() -> Option<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| manifest_dir.join("target"));
 
-    let mut candidates = vec![target_dir.join(&profile).join(exe_name())];
+    let exe = if cfg!(windows) {
+        format!("{base_name}.exe")
+    } else {
+        base_name.to_string()
+    };
+    let mut candidates = vec![target_dir.join(&profile).join(exe)];
 
     // Tauri externalBin staging: binaries/<name>-<triple>.exe
     if let Ok(target_triple) = std::env::var("TARGET") {
-        candidates
-            .push(manifest_dir.join(format!("binaries/moonshine-v2-server-{target_triple}.exe")));
+        candidates.push(manifest_dir.join(format!("binaries/{base_name}-{target_triple}.exe")));
     }
 
     candidates.into_iter().find(|p| p.is_file())
-}
-
-#[cfg(windows)]
-fn exe_name() -> &'static str {
-    "moonshine-v2-server.exe"
-}
-
-#[cfg(not(windows))]
-fn exe_name() -> &'static str {
-    "moonshine-v2-server"
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {

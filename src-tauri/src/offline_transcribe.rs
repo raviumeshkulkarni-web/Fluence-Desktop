@@ -18,6 +18,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OfflineEngine {
+    TinyAsr,
     SenseVoice,
     #[serde(rename = "moonshine_v2_small")]
     MoonshineV2Small,
@@ -28,6 +29,7 @@ pub enum OfflineEngine {
 impl OfflineEngine {
     pub fn display_name(&self) -> &str {
         match self {
+            Self::TinyAsr => "Everyday",
             Self::SenseVoice => "SenseVoice",
             Self::MoonshineV2Small => "Moonshine v2 Small (English)",
             Self::MoonshineV2Medium => "Moonshine v2 Medium (English)",
@@ -36,6 +38,7 @@ impl OfflineEngine {
 
     pub fn dir_name(&self) -> &str {
         match self {
+            Self::TinyAsr => "tinyasr_en_ru_uk",
             Self::SenseVoice => "sensevoice_v2",
             Self::MoonshineV2Small => "moonshine_v2_small",
             Self::MoonshineV2Medium => "moonshine_v2_medium",
@@ -44,7 +47,7 @@ impl OfflineEngine {
 
     /// Streaming-architecture id for the v2 sidecar ("small" | "medium"),
     /// matching the official `MOONSHINE_MODEL_ARCH_*_STREAMING` ids and the
-    /// v2 manifests. `None` for the sherpa-onnx engines.
+    /// v2 manifests. `None` for the sherpa-onnx / tinyasr engines.
     pub fn v2_arch(&self) -> Option<&'static str> {
         match self {
             Self::MoonshineV2Small => Some("small"),
@@ -57,6 +60,7 @@ impl OfflineEngine {
 impl std::fmt::Display for OfflineEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::TinyAsr => write!(f, "tinyasr"),
             Self::SenseVoice => write!(f, "sensevoice"),
             Self::MoonshineV2Small => write!(f, "moonshine_v2_small"),
             Self::MoonshineV2Medium => write!(f, "moonshine_v2_medium"),
@@ -69,6 +73,7 @@ impl std::str::FromStr for OfflineEngine {
 
     fn from_str(s: &str) -> Result<Self> {
         match s {
+            "tinyasr" => Ok(Self::TinyAsr),
             "sensevoice" => Ok(Self::SenseVoice),
             "moonshine_v2_small" => Ok(Self::MoonshineV2Small),
             "moonshine_v2_medium" => Ok(Self::MoonshineV2Medium),
@@ -302,6 +307,29 @@ fn resolve_v2_sidecar() -> Result<std::path::PathBuf> {
     ))
 }
 
+fn resolve_tinyasr_sidecar() -> Result<std::path::PathBuf> {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let target_dir = manifest_dir.join("target");
+    let mut candidates = Vec::with_capacity(4);
+    if let Some(dir) = exe_dir.as_deref() {
+        candidates.push(dir.join(crate::offline_downloader::TINYASR_SERVER_EXE));
+    }
+    for profile in ["release", "debug"] {
+        candidates.push(
+            target_dir
+                .join(profile)
+                .join(crate::offline_downloader::TINYASR_SERVER_EXE),
+        );
+    }
+    candidates.push(manifest_dir.join(format!("binaries/tinyasr-server-{V2_SIDECAR_TRIPLE}.exe")));
+    candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
+        anyhow!("TinyASR sidecar (tinyasr-server.exe) not found. Rebuild the app or run `cargo build -p tinyasr-server`.")
+    })
+}
+
 /// Fresh loopback secret shared with the moonshine sidecar at spawn.
 /// CONTRACT: exactly 32 lowercase hex characters — the sidecar requires
 /// this length (moonshine-v2-server::TOKEN_LEN, pinned by its wire test);
@@ -332,6 +360,10 @@ enum ProbeOutcome {
 /// Note: the Sherpa sidecar keeps the bare-TCP readiness contract
 /// (documented residual risk until it receives a compatible fix).
 async fn probe_moonshine_ready(port: u16, token: &str) -> ProbeOutcome {
+    probe_sidecar_ready(port, token, "moonshine-v2").await
+}
+
+async fn probe_sidecar_ready(port: u16, token: &str, expected_server: &str) -> ProbeOutcome {
     let url = format!("ws://127.0.0.1:{port}");
     let (mut ws, _) = match tokio::time::timeout(
         Duration::from_secs(5),
@@ -382,7 +414,7 @@ async fn probe_moonshine_ready(port: u16, token: &str) -> ProbeOutcome {
     .flatten();
     let _ = ws.close(None).await;
     match &reply {
-        Some(t) if t.contains("moonshine-v2") => ProbeOutcome::Ready,
+        Some(t) if t.contains(expected_server) => ProbeOutcome::Ready,
         Some(t) => {
             // Reached the server but it did not vouch for itself: either a
             // different process owns the port, or a stale sidecar build is
@@ -480,7 +512,8 @@ fn kill_pid_if_sidecar(pid: u32) -> bool {
         OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_FORMAT,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     };
-    const SIDECAR_NAMES: [&str; 2] = [
+    const SIDECAR_NAMES: [&str; 3] = [
+        "tinyasr-server",
         "moonshine-v2-server",
         "sherpa-onnx-offline-websocket-server",
     ];
@@ -572,16 +605,19 @@ pub async fn ensure_server_running(engine: OfflineEngine) -> Result<u16> {
         .join("bin")
         .join(engine.dir_name());
 
-    let exe_name = match engine.v2_arch() {
-        Some(_) => crate::offline_downloader::MOONSHINE_V2_SERVER_EXE,
-        None => "sherpa-onnx-offline-websocket-server.exe",
-    };
-
-    // Moonshine v2 ships in the installer (Tauri externalBin) or a dev
-    // build tree - never in the model dir (see resolve_v2_sidecar). The
-    // sherpa runtime is still downloaded into its model dir by precedent.
-    let (exe_path, dll_dir) = match engine.v2_arch() {
-        Some(_) => {
+    // Moonshine v2 and TinyASR ship in the installer (Tauri externalBin) or a
+    // dev build tree - never in the model dir. The sherpa runtime is still
+    // downloaded into its model dir by precedent.
+    let (exe_path, dll_dir) = match engine {
+        OfflineEngine::TinyAsr => {
+            let resolved = resolve_tinyasr_sidecar()?;
+            let dir = resolved
+                .parent()
+                .ok_or_else(|| anyhow!("Resolved TinyASR sidecar path has no parent directory"))?
+                .to_path_buf();
+            (resolved, dir)
+        }
+        OfflineEngine::MoonshineV2Small | OfflineEngine::MoonshineV2Medium => {
             let resolved = resolve_v2_sidecar()?;
             let dll = v2_sidecar_dll_candidates(&resolved)
                 .into_iter()
@@ -596,10 +632,15 @@ pub async fn ensure_server_running(engine: OfflineEngine) -> Result<u16> {
                 .to_path_buf();
             (resolved, dir)
         }
-        None => (offline_dir.join(exe_name), offline_dir.clone()),
+        OfflineEngine::SenseVoice => (
+            offline_dir.join("sherpa-onnx-offline-websocket-server.exe"),
+            offline_dir.clone(),
+        ),
     };
 
-    if !exe_path.exists() || !dll_dir.join("onnxruntime.dll").exists() {
+    if !exe_path.exists()
+        || (engine != OfflineEngine::TinyAsr && !dll_dir.join("onnxruntime.dll").exists())
+    {
         return Err(anyhow!(
             "Offline transcription engine is not installed. Please download it in Settings."
         ));
@@ -610,8 +651,22 @@ pub async fn ensure_server_running(engine: OfflineEngine) -> Result<u16> {
     // warn-and-continue. Pin precedence: compile-time hash of the staged
     // artifact (baked by build.rs, covers every dev/CI build) over the
     // manifest pin.
-    match engine.v2_arch() {
-        Some(arch) => {
+    match engine {
+        OfflineEngine::TinyAsr => {
+            let expected = option_env!("TINYASR_SERVER_SHA256").ok_or_else(|| {
+                anyhow!(
+                    "TinyASR sidecar has no pinned hash (rebuild tinyasr-server so build.rs can pin it, or reinstall the app)."
+                )
+            })?;
+            crate::offline_downloader::verify_sha256(&exe_path, expected).map_err(|e| {
+                anyhow!(
+                    "Binary integrity check failed: {}. Please reinstall Fluence.",
+                    e
+                )
+            })?;
+        }
+        OfflineEngine::MoonshineV2Small | OfflineEngine::MoonshineV2Medium => {
+            let arch = engine.v2_arch().unwrap_or("small");
             let manifest = crate::offline_downloader::moonshine_v2_manifest_for_arch(arch)?;
             let expected = option_env!("MOONSHINE_V2_SERVER_SHA256")
                 .map(str::to_string)
@@ -626,7 +681,7 @@ pub async fn ensure_server_running(engine: OfflineEngine) -> Result<u16> {
                 )
             })?;
         }
-        None => {
+        OfflineEngine::SenseVoice => {
             let exe_hash = crate::offline_downloader::manifest_binary_hash(
                 "sherpa-onnx-offline-websocket-server.exe",
             )?;
@@ -641,6 +696,17 @@ pub async fn ensure_server_running(engine: OfflineEngine) -> Result<u16> {
 
     // Verify model files exist for the requested engine
     match engine {
+        OfflineEngine::TinyAsr => {
+            for file in &crate::offline_downloader::TINYASR_MANIFEST.files {
+                let p = offline_dir.join(&file.extracted_name);
+                if !p.exists() {
+                    return Err(anyhow!(
+                        "Everyday model file '{}' is missing. Please download the model in Settings.",
+                        file.extracted_name
+                    ));
+                }
+            }
+        }
         OfflineEngine::SenseVoice => {
             let model_path = offline_dir.join("model.int8.onnx");
             let tokens_path = offline_dir.join("tokens.txt");
@@ -677,9 +743,10 @@ pub async fn ensure_server_running(engine: OfflineEngine) -> Result<u16> {
         }
     }
 
-    let server_label: &'static str = match engine.v2_arch() {
-        Some(_) => "moonshine-v2",
-        None => "sherpa-onnx",
+    let server_label: &'static str = match engine {
+        OfflineEngine::TinyAsr => "tinyasr",
+        OfflineEngine::MoonshineV2Small | OfflineEngine::MoonshineV2Medium => "moonshine-v2",
+        OfflineEngine::SenseVoice => "sherpa-onnx",
     };
     log::info!(
         "Starting {} websocket server (engine: {}) on port {} (exe: {}, dll_dir: {})",
@@ -692,7 +759,7 @@ pub async fn ensure_server_running(engine: OfflineEngine) -> Result<u16> {
 
     let port_arg = format!("--port={}", port);
     let threads_arg = "--num-threads=3".to_string();
-    // Populated by the moonshine branch below; None for the sherpa sidecar.
+    // Populated by the moonshine/tinyasr branches below; None for the sherpa sidecar.
     let mut spawn_token: Option<String> = None;
 
     let mut cmd = Command::new(&exe_path);
@@ -702,6 +769,11 @@ pub async fn ensure_server_running(engine: OfflineEngine) -> Result<u16> {
     cmd.stderr(Stdio::piped());
 
     match engine {
+        OfflineEngine::TinyAsr => {
+            let model_dir_arg = format!("--model-dir={}", offline_dir.display());
+            spawn_token = Some(generate_spawn_token());
+            cmd.args([&model_dir_arg, &port_arg, &threads_arg]);
+        }
         OfflineEngine::SenseVoice => {
             let model_path = offline_dir.join("model.int8.onnx");
             let tokens_path = offline_dir.join("tokens.txt");
@@ -794,7 +866,7 @@ pub async fn ensure_server_running(engine: OfflineEngine) -> Result<u16> {
         }
 
         let ready_now = match spawn_token.as_deref() {
-            Some(token) => match probe_moonshine_ready(port, token).await {
+            Some(token) => match probe_sidecar_ready(port, token, server_label).await {
                 ProbeOutcome::Ready => true,
                 ProbeOutcome::NotYet => false,
                 ProbeOutcome::Incompatible => {
@@ -999,6 +1071,293 @@ pub async fn transcribe_samples(samples: &[f32], engine: OfflineEngine) -> Resul
     Ok(text)
 }
 
+// ── Native TinyASR Streaming Session ─────────────────────────────
+// Runs concurrently while the user is speaking via a read-only cursor poll on
+// audio::ACTIVE_CAPTURE_TAP (zero code inside the real-time WASAPI callback).
+// On stop, workflow.rs finishes the drain and passes the complete 16 kHz buffer
+// so any remaining tail `[samples_sent..]` is flushed before "finish". On any
+// error or disconnect, returns Err so workflow.rs falls back silently to batch.
+
+enum StreamCommand {
+    Finish {
+        full_16khz: Option<Vec<f32>>,
+        reply: tokio::sync::oneshot::Sender<Result<String>>,
+    },
+    Cancel,
+}
+
+struct ActiveTinyAsrStream {
+    gen: u64,
+    tx: tokio::sync::mpsc::Sender<StreamCommand>,
+}
+
+static STREAM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ACTIVE_TINYASR_STREAM: Lazy<Mutex<Option<ActiveTinyAsrStream>>> =
+    Lazy::new(|| Mutex::new(None));
+
+/// Best-effort start of a live TinyASR streaming session when recording begins.
+/// No-op for online providers, SenseVoice, or Moonshine v2.
+pub fn maybe_start_tinyasr_stream() {
+    let Ok(settings) = crate::settings::load_settings() else {
+        return;
+    };
+    if settings.stt_provider.preset != "Local Offline" || settings.offline_engine != "tinyasr" {
+        return;
+    }
+    if !crate::offline_downloader::check_tinyasr_files_exist() {
+        return;
+    }
+
+    let gen = STREAM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel::<StreamCommand>(4);
+
+    if let Some(prev) = ACTIVE_TINYASR_STREAM
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(ActiveTinyAsrStream { gen, tx: cmd_tx })
+    {
+        let _ = prev.tx.try_send(StreamCommand::Cancel);
+    }
+
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(run_tinyasr_stream_task(gen, cmd_rx));
+    } else {
+        std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                clear_stream_if_gen(gen);
+                return;
+            };
+            rt.block_on(run_tinyasr_stream_task(gen, cmd_rx));
+        });
+    }
+}
+
+fn clear_stream_if_gen(gen: u64) {
+    let mut guard = ACTIVE_TINYASR_STREAM
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_some_and(|s| s.gen == gen) {
+        *guard = None;
+    }
+}
+
+/// Abort any active TinyASR stream without blocking (e.g. silence gate reject or settings change).
+pub fn cancel_tinyasr_stream() {
+    if let Some(active) = ACTIVE_TINYASR_STREAM
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        let _ = active.tx.try_send(StreamCommand::Cancel);
+    }
+}
+
+/// Flush any unsent trailing 16 kHz samples, finalize the active TinyASR stream,
+/// and return its transcript. Returns `Ok(None)` when no stream is active.
+pub async fn finish_tinyasr_stream(full_16khz: Option<&[f32]>) -> Result<Option<String>> {
+    let active = ACTIVE_TINYASR_STREAM
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    let Some(active) = active else {
+        return Ok(None);
+    };
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    active
+        .tx
+        .send(StreamCommand::Finish {
+            full_16khz: full_16khz.map(|s| s.to_vec()),
+            reply: reply_tx,
+        })
+        .await
+        .map_err(|_| anyhow!("TinyASR stream task closed before finish"))?;
+    match tokio::time::timeout(Duration::from_secs(30), reply_rx).await {
+        Ok(Ok(res)) => res.map(Some),
+        Ok(Err(_)) => Err(anyhow!("TinyASR stream dropped finish reply")),
+        Err(_) => Err(anyhow!("Timed out finishing TinyASR stream")),
+    }
+}
+
+async fn send_pcm_chunk(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    samples: &[f32],
+) -> Result<()> {
+    if samples.is_empty() {
+        return Ok(());
+    }
+    let mut bytes = Vec::with_capacity(samples.len() * 4);
+    for &s in samples {
+        bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        ws.send(tokio_tungstenite::tungstenite::Message::Binary(bytes)),
+    )
+    .await
+    .map_err(|_| anyhow!("Timed out sending PCM chunk to TinyASR"))?
+    .map_err(|e| anyhow!("Failed sending PCM chunk to TinyASR: {e}"))
+}
+
+async fn run_tinyasr_stream_task(
+    gen: u64,
+    mut cmd_rx: tokio::sync::mpsc::Receiver<StreamCommand>,
+) {
+    let _active = ActiveTranscriptionGuard::acquire();
+
+    let port = match ensure_server_running(OfflineEngine::TinyAsr).await {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!("TinyASR stream unavailable (will fall back to batch): {e}");
+            clear_stream_if_gen(gen);
+            return;
+        }
+    };
+    let auth_token = {
+        let lock = SERVER_INSTANCE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        lock.as_ref()
+            .filter(|i| i.engine == OfflineEngine::TinyAsr)
+            .and_then(|i| i.auth_token.clone())
+    };
+    let Some(token) = auth_token else {
+        clear_stream_if_gen(gen);
+        return;
+    };
+
+    let url = format!("ws://127.0.0.1:{port}");
+    let Ok(Ok((mut ws, _))) = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio_tungstenite::connect_async(&url),
+    )
+    .await
+    else {
+        clear_stream_if_gen(gen);
+        return;
+    };
+
+    let open_msg = tokio_tungstenite::tungstenite::Message::Text(format!("stream:{token}"));
+    if tokio::time::timeout(Duration::from_secs(5), ws.send(open_msg))
+        .await
+        .is_err()
+    {
+        clear_stream_if_gen(gen);
+        return;
+    }
+
+    let ready = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(msg)) = ws.next().await {
+            if let tokio_tungstenite::tungstenite::Message::Text(t) = msg {
+                return t.contains("\"stream\"");
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    if !ready {
+        let _ = ws.close(None).await;
+        clear_stream_if_gen(gen);
+        return;
+    }
+
+    log::info!("TinyASR live stream session started (gen={gen})");
+    let mut frame_cursor: usize = 0;
+    let mut samples_sent: usize = 0;
+    let mut interval = tokio::time::interval(Duration::from_millis(120));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                if STREAM_GEN.load(Ordering::SeqCst) != gen {
+                    let _ = ws.send(tokio_tungstenite::tungstenite::Message::Text("cancel".to_string())).await;
+                    let _ = ws.close(None).await;
+                    clear_stream_if_gen(gen);
+                    return;
+                }
+                if let Some((chunk, next_cursor)) = crate::audio::snapshot_live_16khz_since(frame_cursor, false) {
+                    frame_cursor = next_cursor;
+                    if !chunk.is_empty() {
+                        if send_pcm_chunk(&mut ws, &chunk).await.is_err() {
+                            let _ = ws.close(None).await;
+                            clear_stream_if_gen(gen);
+                            return;
+                        }
+                        samples_sent += chunk.len();
+                    }
+                }
+            }
+            cmd = cmd_rx.recv() => {
+                match cmd {
+                    Some(StreamCommand::Finish { full_16khz, reply }) => {
+                        let tail_res = if let Some(all_samples) = full_16khz {
+                            if all_samples.len() > samples_sent {
+                                send_pcm_chunk(&mut ws, &all_samples[samples_sent..]).await
+                            } else {
+                                Ok(())
+                            }
+                        } else if let Some((tail, _)) = crate::audio::snapshot_live_16khz_since(frame_cursor, true) {
+                            send_pcm_chunk(&mut ws, &tail).await
+                        } else {
+                            Ok(())
+                        };
+                        if let Err(e) = tail_res {
+                            let _ = ws.close(None).await;
+                            clear_stream_if_gen(gen);
+                            let _ = reply.send(Err(e));
+                            return;
+                        }
+                        if ws.send(tokio_tungstenite::tungstenite::Message::Text("finish".to_string())).await.is_err() {
+                            let _ = ws.close(None).await;
+                            clear_stream_if_gen(gen);
+                            let _ = reply.send(Err(anyhow!("Failed to send finish to TinyASR stream")));
+                            return;
+                        }
+                        let resp = tokio::time::timeout(Duration::from_secs(25), async {
+                            while let Some(msg) = ws.next().await {
+                                match msg {
+                                    Ok(tokio_tungstenite::tungstenite::Message::Text(t)) => return Ok(t),
+                                    Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => break,
+                                    Err(e) => return Err(anyhow!("TinyASR stream recv error: {e}")),
+                                    _ => {}
+                                }
+                            }
+                            Err(anyhow!("TinyASR stream closed without reply"))
+                        }).await;
+                        let _ = ws.close(None).await;
+                        clear_stream_if_gen(gen);
+                        let res = match resp {
+                            Ok(Ok(json_text)) => {
+                                #[derive(serde::Deserialize)]
+                                struct AsrResponse { text: Option<String> }
+                                serde_json::from_str::<AsrResponse>(&json_text)
+                                    .map(|r| r.text.unwrap_or_default().trim().to_string())
+                                    .map_err(|e| anyhow!("Invalid TinyASR stream JSON: {e}"))
+                            }
+                            Ok(Err(e)) => Err(e),
+                            Err(_) => Err(anyhow!("Timed out waiting for TinyASR stream finish")),
+                        };
+                        let _ = reply.send(res);
+                        return;
+                    }
+                    Some(StreamCommand::Cancel) | None => {
+                        let _ = ws.send(tokio_tungstenite::tungstenite::Message::Text("cancel".to_string())).await;
+                        let _ = ws.close(None).await;
+                        clear_stream_if_gen(gen);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1010,6 +1369,7 @@ mod tests {
     #[test]
     fn engine_display_parse_round_trip() {
         for engine in [
+            OfflineEngine::TinyAsr,
             OfflineEngine::SenseVoice,
             OfflineEngine::MoonshineV2Small,
             OfflineEngine::MoonshineV2Medium,

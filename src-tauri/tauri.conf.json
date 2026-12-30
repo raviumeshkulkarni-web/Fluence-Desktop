@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Fluence",
   "identifier": "com.fluence.desktop",
-  "version": "1.38.0",
+  "version": "1.39.0",
   "build": {
     "frontendDist": "../src",
     "devUrl": "http://localhost:1420",
@@ -76,7 +76,8 @@
       "icons/icon.ico"
     ],
     "externalBin": [
-      "binaries/moonshine-v2-server"
+      "binaries/moonshine-v2-server",
+      "binaries/tinyasr-server"
     ],
     "resources": [
       "binaries/onnxruntime.dll"

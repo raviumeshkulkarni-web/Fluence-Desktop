@@ -85,6 +85,9 @@ export const getMoonshineV2SmallModelStatus = () =>
 export const getMoonshineV2MediumModelStatus = () =>
   invokeCmd<boolean>('get_moonshine_v2_medium_model_status');
 
+export const getTinyAsrModelStatus = () =>
+  invokeCmd<boolean>('get_tinyasr_model_status');
+
 export const downloadOfflineModel = () =>
   invokeCmd<void>('download_offline_model');
 
@@ -94,6 +97,9 @@ export const downloadMoonshineV2SmallModel = () =>
 export const downloadMoonshineV2MediumModel = () =>
   invokeCmd<void>('download_moonshine_v2_medium_model');
 
+export const downloadTinyAsrModel = () =>
+  invokeCmd<void>('download_tinyasr_model');
+
 export const deleteOfflineModel = () =>
   invokeCmd<number>('delete_offline_model');
 
@@ -102,6 +108,9 @@ export const deleteMoonshineV2SmallModel = () =>
 
 export const deleteMoonshineV2MediumModel = () =>
   invokeCmd<number>('delete_moonshine_v2_medium_model');
+
+export const deleteTinyAsrModel = () =>
+  invokeCmd<number>('delete_tinyasr_model');
 
 export const cancelOfflineDownload = () =>
   invokeCmd<void>('cancel_offline_download');
